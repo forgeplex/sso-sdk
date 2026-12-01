@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -201,6 +202,112 @@ func TestApplicationUpdateCanClearSlices(t *testing.T) {
 	empty := []string{}
 	if _, err = client.Applications.Update(context.Background(), "app-1", sso.UpdateApplicationInput{Callbacks: &empty}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUsersUpdateLoginIPAllowlistAndDecode(t *testing.T) {
+	t.Parallel()
+	var gotBodies []map[string]json.RawMessage
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			writeJSON(t, w, map[string]any{"access_token": "token", "expires_in": 3600})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/users/user-1":
+			writeJSON(t, w, map[string]any{
+				"user_id":           "user-1",
+				"name":              "Alice",
+				"allowed_login_ips": []string{"203.0.113.10/32", "2001:db8::/64"},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/users/user-1":
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			gotBodies = append(gotBodies, body)
+			var req struct {
+				AllowedLoginIPs []string `json:"allowed_login_ips"`
+			}
+			if raw, ok := body["allowed_login_ips"]; ok {
+				if err := json.Unmarshal(raw, &req.AllowedLoginIPs); err != nil {
+					t.Fatalf("unmarshal allowed_login_ips: %v", err)
+				}
+			}
+			if len(req.AllowedLoginIPs) == 1 && req.AllowedLoginIPs[0] == "bad-cidr" {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(t, w, map[string]any{"error": "invalid_request", "error_description": "invalid ip", "request_id": "req-bad-ip"})
+				return
+			}
+			respIPs := req.AllowedLoginIPs
+			if respIPs == nil {
+				respIPs = []string{}
+			}
+			writeJSON(t, w, map[string]any{
+				"user_id":           "user-1",
+				"name":              "Alice",
+				"allowed_login_ips": respIPs,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := sso.New(sso.Config{IssuerURL: server.URL, ClientID: "id", ClientSecret: "secret", Scopes: []string{"read:users", "update:users"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := client.Users.Get(context.Background(), "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.AllowedLoginIPs, []string{"203.0.113.10/32", "2001:db8::/64"}) {
+		t.Fatalf("Get allowed_login_ips = %v", got.AllowedLoginIPs)
+	}
+
+	updated, err := client.Users.UpdateLoginIPAllowlist(context.Background(), "user-1", []string{"203.0.113.10/32"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(updated.AllowedLoginIPs, []string{"203.0.113.10/32"}) {
+		t.Fatalf("updated allowed_login_ips = %v", updated.AllowedLoginIPs)
+	}
+	if gotRaw := string(gotBodies[0]["allowed_login_ips"]); gotRaw != `["203.0.113.10/32"]` {
+		t.Errorf("patch #1 allowed_login_ips = %s", gotRaw)
+	}
+	if gotRevoke := string(gotBodies[0]["revoke_sessions"]); gotRevoke != "true" {
+		t.Errorf("patch #1 revoke_sessions = %s, want true", gotRevoke)
+	}
+
+	cleared, err := client.Users.UpdateLoginIPAllowlist(context.Background(), "user-1", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared.AllowedLoginIPs) != 0 {
+		t.Fatalf("cleared allowed_login_ips = %v", cleared.AllowedLoginIPs)
+	}
+	if gotRaw := string(gotBodies[1]["allowed_login_ips"]); gotRaw != "[]" {
+		t.Errorf("patch #2 allowed_login_ips = %s, want []", gotRaw)
+	}
+	if gotRevoke := string(gotBodies[1]["revoke_sessions"]); gotRevoke != "false" {
+		t.Errorf("patch #2 revoke_sessions = %s, want false", gotRevoke)
+	}
+
+	name := "Alice Updated"
+	if _, err = client.Users.Update(context.Background(), "user-1", sso.UpdateUserInput{Name: &name}); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := gotBodies[2]["allowed_login_ips"]; present {
+		t.Errorf("patch #3 should omit allowed_login_ips, got %s", gotBodies[2]["allowed_login_ips"])
+	}
+	if _, present := gotBodies[2]["revoke_sessions"]; present {
+		t.Errorf("patch #3 should omit revoke_sessions, got %s", gotBodies[2]["revoke_sessions"])
+	}
+
+	_, err = client.Users.UpdateLoginIPAllowlist(context.Background(), "user-1", []string{"bad-cidr"}, false)
+	var apiErr *sso.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || apiErr.Code != "invalid_request" {
+		t.Fatalf("expected 400 invalid_request, got %v", err)
 	}
 }
 
