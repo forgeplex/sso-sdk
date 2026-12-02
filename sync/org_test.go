@@ -12,8 +12,7 @@ import (
 
 func TestEnsureOrganizationSkippedWithoutCredentials(t *testing.T) {
 	res, err := EnsureOrganization(context.Background(), RealmTarget{
-		Partition: "demo",
-		RealmID:   "realm-1",
+		RealmID: "realm-1",
 	}, OrgInput{
 		Name:        "M_ACME_01",
 		DisplayName: "Acme Corp",
@@ -60,7 +59,6 @@ func TestEnsureOrganizationCreateAndConflictIdempotent(t *testing.T) {
 	defer srv.Close()
 
 	target := RealmTarget{
-		Partition:     "demo",
 		IssuerURL:     srv.URL,
 		ManagementURL: srv.URL,
 		Audience:      "https://api.example.com",

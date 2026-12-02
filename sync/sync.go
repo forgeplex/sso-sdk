@@ -51,7 +51,6 @@ type RoleDef struct {
 
 // RealmTarget identifies the target forgeplex/sso Realm and M2M credentials.
 type RealmTarget struct {
-	Partition          string
 	IssuerURL          string
 	Audience           string
 	ManagementURL      string
@@ -66,7 +65,6 @@ type RealmTarget struct {
 
 // Report summarizes changes applied by SyncRealm.
 type Report struct {
-	Partition          string
 	RealmID            string
 	APIIdentifier      string
 	APICreated         bool
@@ -80,11 +78,9 @@ type Report struct {
 // SyncRealm idempotently synchronizes Resource Server scopes and role permission
 // bindings for target.
 func SyncRealm(ctx context.Context, target RealmTarget, perms []PermissionDef, roles []RoleDef) (Report, error) {
-	if strings.TrimSpace(target.Partition) == "" {
-		return Report{}, fmt.Errorf("sync: partition is required")
-	}
+	realmLabel := cmp.Or(strings.TrimSpace(target.RealmID), strings.TrimSpace(target.IssuerURL), strings.TrimSpace(target.Audience))
 	if strings.TrimSpace(target.Audience) == "" {
-		return Report{}, fmt.Errorf("sync: partition %q requires audience", target.Partition)
+		return Report{}, fmt.Errorf("sync: realm %q requires audience", realmLabel)
 	}
 	client, err := sso.New(sso.Config{
 		IssuerURL:     target.IssuerURL,
@@ -97,11 +93,10 @@ func SyncRealm(ctx context.Context, target RealmTarget, perms []PermissionDef, r
 		HTTPClient:    target.HTTPClient,
 	})
 	if err != nil {
-		return Report{}, fmt.Errorf("sync: partition %q init sso client: %w", target.Partition, err)
+		return Report{}, fmt.Errorf("sync: realm %q init sso client: %w", realmLabel, err)
 	}
 
 	report := Report{
-		Partition:     target.Partition,
 		RealmID:       target.RealmID,
 		APIIdentifier: target.Audience,
 	}
@@ -109,14 +104,14 @@ func SyncRealm(ctx context.Context, target RealmTarget, perms []PermissionDef, r
 	desiredScopes := buildScopes(perms)
 	created, updated, err := syncResourceServer(ctx, client, target, desiredScopes)
 	if err != nil {
-		return report, fmt.Errorf("sync: partition %q sync resource server: %w", target.Partition, err)
+		return report, fmt.Errorf("sync: realm %q sync resource server: %w", realmLabel, err)
 	}
 	report.APICreated = created
 	report.APIUpdated = updated
 
 	existingRoles, err := listAllRoles(ctx, client)
 	if err != nil {
-		return report, fmt.Errorf("sync: partition %q list roles: %w", target.Partition, err)
+		return report, fmt.Errorf("sync: realm %q list roles: %w", realmLabel, err)
 	}
 	byName := make(map[string]sso.Role, len(existingRoles))
 	for _, r := range existingRoles {
@@ -126,7 +121,7 @@ func SyncRealm(ctx context.Context, target RealmTarget, perms []PermissionDef, r
 	for _, role := range roles {
 		roleName := cmp.Or(strings.TrimSpace(role.Code), strings.TrimSpace(role.Name))
 		if roleName == "" {
-			return report, fmt.Errorf("sync: partition %q has empty role name", target.Partition)
+			return report, fmt.Errorf("sync: realm %q has empty role name", realmLabel)
 		}
 		desc := strings.TrimSpace(role.Description)
 		if desc == "" {
@@ -136,7 +131,7 @@ func SyncRealm(ctx context.Context, target RealmTarget, perms []PermissionDef, r
 		if !ok {
 			createdRole, err := createRole(ctx, client, roleName, desc)
 			if err != nil {
-				return report, fmt.Errorf("sync: partition %q create role %q: %w", target.Partition, roleName, err)
+				return report, fmt.Errorf("sync: realm %q create role %q: %w", realmLabel, roleName, err)
 			}
 			existing = createdRole
 			byName[strings.ToLower(roleName)] = existing
@@ -147,7 +142,7 @@ func SyncRealm(ctx context.Context, target RealmTarget, perms []PermissionDef, r
 
 		added, removed, err := syncRolePermissions(ctx, client, existing.ID, target.Audience, role.Permissions)
 		if err != nil {
-			return report, fmt.Errorf("sync: partition %q sync role %q permissions: %w", target.Partition, roleName, err)
+			return report, fmt.Errorf("sync: realm %q sync role %q permissions: %w", realmLabel, roleName, err)
 		}
 		report.PermissionsAdded += added
 		report.PermissionsRemoved += removed
@@ -182,7 +177,11 @@ func syncResourceServer(ctx context.Context, client *sso.Client, target RealmTar
 	if err != nil {
 		return false, false, err
 	}
-	apiName := cmp.Or(strings.TrimSpace(target.APIName), fmt.Sprintf("App API (%s)", target.Partition))
+	defaultAPIName := "App API"
+	if rid := strings.TrimSpace(target.RealmID); rid != "" {
+		defaultAPIName = fmt.Sprintf("App API (%s)", rid)
+	}
+	apiName := cmp.Or(strings.TrimSpace(target.APIName), defaultAPIName)
 	alg := cmp.Or(strings.TrimSpace(target.SigningAlg), defaultSigningAlg)
 	enforce := true
 	dialect := tokenDialectAccessTokenAuthz

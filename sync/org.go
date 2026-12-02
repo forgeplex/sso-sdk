@@ -27,13 +27,12 @@ type OrgInput struct {
 
 // OrgResult summarizes the outcome of EnsureOrganization.
 type OrgResult struct {
-	Partition string
-	RealmID   string
-	ID        string
-	Name      string
-	Created   bool
-	Skipped   bool
-	Reason    string
+	RealmID string
+	ID      string
+	Name    string
+	Created bool
+	Skipped bool
+	Reason  string
 }
 
 // EnsureOrganization idempotently provisions an organization in forgeplex/sso
@@ -46,9 +45,8 @@ func EnsureOrganization(ctx context.Context, target RealmTarget, in OrgInput) (O
 	}
 
 	out := OrgResult{
-		Partition: strings.TrimSpace(target.Partition),
-		RealmID:   strings.TrimSpace(target.RealmID),
-		Name:      name,
+		RealmID: strings.TrimSpace(target.RealmID),
+		Name:    name,
 	}
 	if !hasManagementCredentials(target) {
 		out.Skipped = true
@@ -67,7 +65,7 @@ func EnsureOrganization(ctx context.Context, target RealmTarget, in OrgInput) (O
 		HTTPClient:    target.HTTPClient,
 	})
 	if err != nil {
-		return out, fmt.Errorf("sync: partition %q init org sso client: %w", out.Partition, err)
+		return out, fmt.Errorf("sync: realm %q init org sso client: %w", out.RealmID, err)
 	}
 
 	body := map[string]any{
@@ -94,7 +92,7 @@ func EnsureOrganization(ctx context.Context, target RealmTarget, in OrgInput) (O
 			}
 			return out, nil
 		}
-		return out, fmt.Errorf("sync: partition %q create organization %q: %w", out.Partition, name, err)
+		return out, fmt.Errorf("sync: realm %q create organization %q: %w", out.RealmID, name, err)
 	}
 
 	out.ID = resp.ID

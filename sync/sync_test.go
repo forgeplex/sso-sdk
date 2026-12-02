@@ -154,7 +154,6 @@ func TestSyncRealmIsIdempotentAndScopedByRealm(t *testing.T) {
 		{Code: "merchant_staff", Name: "Staff", Permissions: []string{"ledger:read"}},
 	}
 	target := RealmTarget{
-		Partition:    "demo",
 		IssuerURL:    srv.URL,
 		Audience:     "https://api.example.com",
 		RealmID:      "realm-demo-1",
