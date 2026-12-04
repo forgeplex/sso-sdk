@@ -1,6 +1,6 @@
 module github.com/forgeplex/sso-sdk
 
-go 1.26.5
+go 1.27.1
 
 require (
 	github.com/coreos/go-oidc/v3 v3.20.0
