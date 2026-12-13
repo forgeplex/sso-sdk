@@ -370,19 +370,28 @@ func (s DevicesService) List(ctx context.Context, userID string) ([]UserDevice, 
 		return nil, err
 	}
 	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, errors.New("sso: 解码 devices: 响应体为空")
+	}
 	var devices []UserDevice
-	if len(trimmed) > 0 && trimmed[0] == '[' {
+	switch trimmed[0] {
+	case '[':
 		if err := json.Unmarshal(trimmed, &devices); err != nil {
 			return nil, fmt.Errorf("sso: 解码 devices: %w", err)
 		}
-	} else if len(trimmed) > 0 {
+	case '{':
 		var envelope struct {
 			Devices []UserDevice `json:"devices"`
 		}
 		if err := json.Unmarshal(trimmed, &envelope); err != nil {
 			return nil, fmt.Errorf("sso: 解码 devices: %w", err)
 		}
+		if envelope.Devices == nil {
+			return nil, errors.New("sso: 响应缺少 devices 字段或值为 null")
+		}
 		devices = envelope.Devices
+	default:
+		return nil, errors.New("sso: 解码 devices: 响应必须为 JSON 对象或数组")
 	}
 	if devices == nil {
 		devices = make([]UserDevice, 0)
@@ -459,12 +468,16 @@ func (s AuthenticationMethodsService) List(ctx context.Context, userID string) (
 		return AuthenticationMethodsList{}, err
 	}
 	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return AuthenticationMethodsList{}, errors.New("sso: 解码 authentication_methods: 响应体为空")
+	}
 	var out AuthenticationMethodsList
-	if len(trimmed) > 0 && trimmed[0] == '[' {
+	switch trimmed[0] {
+	case '[':
 		if err := json.Unmarshal(trimmed, &out.AuthenticationMethods); err != nil {
 			return AuthenticationMethodsList{}, fmt.Errorf("sso: 解码 authentication_methods: %w", err)
 		}
-	} else if len(trimmed) > 0 {
+	case '{':
 		type envelope struct {
 			AuthenticationMethods []AuthenticationMethod `json:"authentication_methods"`
 			RecoveryCodes         *RecoveryCodesSummary  `json:"recovery_codes,omitempty"`
@@ -474,10 +487,12 @@ func (s AuthenticationMethodsService) List(ctx context.Context, userID string) (
 			return AuthenticationMethodsList{}, fmt.Errorf("sso: 解码 authentication_methods: %w", err)
 		}
 		if env.AuthenticationMethods == nil {
-			return AuthenticationMethodsList{}, errors.New("sso: 响应缺少 authentication_methods 字段")
+			return AuthenticationMethodsList{}, errors.New("sso: 响应缺少 authentication_methods 字段或值为 null")
 		}
 		out.AuthenticationMethods = env.AuthenticationMethods
 		out.RecoveryCodes = env.RecoveryCodes
+	default:
+		return AuthenticationMethodsList{}, errors.New("sso: 解码 authentication_methods: 响应必须为 JSON 对象或数组")
 	}
 	if out.AuthenticationMethods == nil {
 		out.AuthenticationMethods = make([]AuthenticationMethod, 0)

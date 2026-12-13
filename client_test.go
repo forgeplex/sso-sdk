@@ -524,6 +524,123 @@ func TestAuthenticationMethodsServiceAndRevokeSessions(t *testing.T) {
 	}
 }
 
+func TestDevicesAndAuthenticationMethodsListResponseValidation(t *testing.T) {
+	t.Parallel()
+
+	deviceCases := []struct {
+		name      string
+		body      string
+		wantCount int
+		wantErr   bool
+	}{
+		{name: "wrapped_empty_array", body: `{"devices":[]}`, wantCount: 0, wantErr: false},
+		{name: "bare_empty_array", body: `[]`, wantCount: 0, wantErr: false},
+		{
+			name:      "bare_populated_array",
+			body:      `[{"id":"dev-bare","label":"Linux Chrome","first_seen_at":"2026-12-01T10:00:00Z","last_seen_at":"2026-12-02T10:00:00Z","login_count":1}]`,
+			wantCount: 1,
+			wantErr:   false,
+		},
+		{name: "empty_object_missing_field", body: `{}`, wantErr: true},
+		{name: "wrong_field_items", body: `{"items":[]}`, wantErr: true},
+		{name: "json_null", body: `null`, wantErr: true},
+		{name: "devices_null", body: `{"devices":null}`, wantErr: true},
+		{name: "empty_body", body: ``, wantErr: true},
+	}
+
+	for _, tc := range deviceCases {
+		t.Run("Devices/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth/token" {
+					writeJSON(t, w, map[string]any{"access_token": "token", "expires_in": 3600})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			client, err := sso.New(sso.Config{
+				IssuerURL: server.URL, ClientID: "id", ClientSecret: "secret",
+				Scopes: []string{"read:user_devices"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := client.Devices.List(context.Background(), "user-1")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("body=%q: expected parse error, got devices=%+v", tc.body, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("body=%q: unexpected error: %v", tc.body, err)
+			}
+			if got == nil || len(got) != tc.wantCount {
+				t.Fatalf("body=%q: got=%#v want len=%d", tc.body, got, tc.wantCount)
+			}
+			for i := range got {
+				if got[i].Networks == nil {
+					t.Fatalf("body=%q: device[%d].Networks must be non-nil", tc.body, i)
+				}
+			}
+		})
+	}
+
+	authCases := []struct {
+		name      string
+		body      string
+		wantCount int
+		wantErr   bool
+	}{
+		{name: "wrapped_empty_array", body: `{"authentication_methods":[]}`, wantCount: 0, wantErr: false},
+		{name: "bare_empty_array", body: `[]`, wantCount: 0, wantErr: false},
+		{name: "empty_object_missing_field", body: `{}`, wantErr: true},
+		{name: "wrong_field_items", body: `{"items":[]}`, wantErr: true},
+		{name: "json_null", body: `null`, wantErr: true},
+		{name: "methods_null", body: `{"authentication_methods":null}`, wantErr: true},
+		{name: "empty_body", body: ``, wantErr: true},
+	}
+
+	for _, tc := range authCases {
+		t.Run("AuthenticationMethods/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth/token" {
+					writeJSON(t, w, map[string]any{"access_token": "token", "expires_in": 3600})
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			client, err := sso.New(sso.Config{
+				IssuerURL: server.URL, ClientID: "id", ClientSecret: "secret",
+				Scopes: []string{"read:authentication_methods"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := client.AuthenticationMethods.List(context.Background(), "user-1")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("body=%q: expected parse error, got list=%+v", tc.body, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("body=%q: unexpected error: %v", tc.body, err)
+			}
+			if got.AuthenticationMethods == nil || len(got.AuthenticationMethods) != tc.wantCount {
+				t.Fatalf("body=%q: got=%#v want len=%d", tc.body, got.AuthenticationMethods, tc.wantCount)
+			}
+		})
+	}
+}
+
 func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 	t.Helper()
 	w.Header().Set("Content-Type", "application/json")
