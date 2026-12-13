@@ -311,6 +311,219 @@ func TestUsersUpdateLoginIPAllowlistAndDecode(t *testing.T) {
 	}
 }
 
+func TestDevicesServiceListDeleteAndDeleteAll(t *testing.T) {
+	t.Parallel()
+	var deletedOne, deletedAll bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			writeJSON(t, w, map[string]any{"access_token": "token", "expires_in": 3600})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/users/user-1/devices":
+			writeJSON(t, w, map[string]any{
+				"devices": []map[string]any{
+					{
+						"id":            "dev-1",
+						"label":         "macOS 上的 Chrome",
+						"os":            "macOS",
+						"browser":       "Chrome",
+						"form_factor":   "desktop",
+						"user_agent":    "Mozilla/5.0 Chrome/131",
+						"networks":      []string{"203.0.113.0/24"},
+						"first_seen_at": "2026-12-01T10:00:00Z",
+						"last_seen_at":  "2026-12-12T15:30:00Z",
+						"login_count":   7,
+					},
+					{
+						"id":            "dev-2",
+						"label":         "iOS 上的 Safari",
+						"first_seen_at": "2026-12-02T10:00:00Z",
+						"last_seen_at":  "2026-12-10T09:00:00Z",
+						"login_count":   2,
+					},
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/users/user-1/devices/dev-1":
+			deletedOne = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/users/user-1/devices":
+			deletedAll = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/users/user-1/devices/missing":
+			w.WriteHeader(http.StatusNotFound)
+			writeJSON(t, w, map[string]any{"error": "not_found", "error_description": "设备不存在"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := sso.New(sso.Config{
+		IssuerURL: server.URL, ClientID: "id", ClientSecret: "secret",
+		Scopes: []string{"read:user_devices", "delete:user_devices"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	devices, err := client.Devices.List(context.Background(), "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devices) != 2 || devices[0].ID != "dev-1" || devices[0].LoginCount != 7 || !slices.Equal(devices[0].Networks, []string{"203.0.113.0/24"}) {
+		t.Fatalf("devices = %+v", devices)
+	}
+	if devices[1].Networks == nil || len(devices[1].Networks) != 0 {
+		t.Fatalf("expected non-nil empty Networks, got %#v", devices[1].Networks)
+	}
+
+	if err := client.Devices.Delete(context.Background(), "user-1", "dev-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !deletedOne {
+		t.Fatal("expected single device delete call")
+	}
+
+	if err := client.Devices.DeleteAll(context.Background(), "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !deletedAll {
+		t.Fatal("expected delete all devices call")
+	}
+
+	err = client.Devices.Delete(context.Background(), "user-1", "missing")
+	var apiErr *sso.Error
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 error, got %v", err)
+	}
+
+	if _, err := client.Devices.List(context.Background(), ""); err == nil {
+		t.Fatal("expected validation error for empty userID")
+	}
+	if err := client.Devices.Delete(context.Background(), "user-1", "../escape"); err == nil {
+		t.Fatal("expected validation error for invalid deviceID")
+	}
+}
+
+func TestAuthenticationMethodsServiceAndRevokeSessions(t *testing.T) {
+	t.Parallel()
+	var (
+		deletedOne     bool
+		deletedAll     bool
+		revokedSession bool
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/oauth/token":
+			writeJSON(t, w, map[string]any{"access_token": "token", "expires_in": 3600})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/users/user-1/authentication-methods":
+			writeJSON(t, w, map[string]any{
+				"authentication_methods": []map[string]any{
+					{
+						"id":           "mfa-1",
+						"type":         "webauthn",
+						"name":         "YubiKey 5",
+						"aaguid":       "2fc0579f-8113-47ea-b116-bb5a8db9202a",
+						"transports":   []string{"usb", "nfc"},
+						"backup_state": false,
+						"created_at":   "2026-12-01T10:00:00Z",
+						"last_used_at": "2026-12-12T08:00:00Z",
+					},
+				},
+				"recovery_codes": map[string]any{
+					"total":        10,
+					"remaining":    8,
+					"generated_at": "2026-12-01T10:00:00Z",
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/users/user-legacy/authentication-methods":
+			writeJSON(t, w, []map[string]any{
+				{"id": "totp-1", "type": "totp", "name": "Authenticator", "created_at": "2026-12-01T10:00:00Z"},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/users/user-1/authentication-methods/mfa-1":
+			deletedOne = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/users/user-1/authentication-methods":
+			deletedAll = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/users/user-1":
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode patch body: %v", err)
+			}
+			if string(body["revoke_sessions"]) != "true" {
+				t.Errorf("revoke_sessions = %s, want true", body["revoke_sessions"])
+			}
+			if len(body) != 1 {
+				t.Errorf("unexpected extra patch fields: %v", body)
+			}
+			revokedSession = true
+			writeJSON(t, w, map[string]any{"user_id": "user-1", "name": "Alice"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := sso.New(sso.Config{
+		IssuerURL: server.URL, ClientID: "id", ClientSecret: "secret",
+		Scopes: []string{"read:authentication_methods", "delete:authentication_methods", "update:users"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := client.AuthenticationMethods.List(context.Background(), "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.AuthenticationMethods) != 1 || got.AuthenticationMethods[0].ID != "mfa-1" || got.AuthenticationMethods[0].Type != "webauthn" || got.AuthenticationMethods[0].BackupState == nil || *got.AuthenticationMethods[0].BackupState {
+		t.Fatalf("auth methods = %+v", got.AuthenticationMethods)
+	}
+	if got.RecoveryCodes == nil || got.RecoveryCodes.Total != 10 || got.RecoveryCodes.Remaining != 8 {
+		t.Fatalf("recovery codes = %+v", got.RecoveryCodes)
+	}
+
+	legacy, err := client.AuthenticationMethods.List(context.Background(), "user-legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.AuthenticationMethods) != 1 || legacy.AuthenticationMethods[0].ID != "totp-1" {
+		t.Fatalf("legacy auth methods = %+v", legacy)
+	}
+
+	if err := client.AuthenticationMethods.Delete(context.Background(), "user-1", "mfa-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !deletedOne {
+		t.Fatal("expected single auth method delete call")
+	}
+
+	if err := client.AuthenticationMethods.DeleteAll(context.Background(), "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !deletedAll {
+		t.Fatal("expected delete all auth methods call")
+	}
+
+	user, err := client.Users.RevokeSessions(context.Background(), "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !revokedSession || user.UserID != "user-1" {
+		t.Fatalf("revoke sessions user=%+v called=%v", user, revokedSession)
+	}
+
+	if _, err := client.AuthenticationMethods.List(context.Background(), " "); err == nil {
+		t.Fatal("expected validation error for blank userID")
+	}
+	if err := client.AuthenticationMethods.Delete(context.Background(), "user-1", ""); err == nil {
+		t.Fatal("expected validation error for empty methodID")
+	}
+	if _, err := client.Users.RevokeSessions(context.Background(), ""); err == nil {
+		t.Fatal("expected validation error for empty userID on RevokeSessions")
+	}
+}
+
 func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 	t.Helper()
 	w.Header().Set("Content-Type", "application/json")

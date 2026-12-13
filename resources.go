@@ -1,12 +1,15 @@
 package sso
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -315,6 +318,195 @@ func (s UsersService) UpdateLoginIPAllowlist(ctx context.Context, userID string,
 		AllowedLoginIPs: &cidrs,
 		RevokeSessions:  &revokeSessions,
 	})
+}
+
+// RevokeSessions revokes all active SSO sessions, refresh tokens, and pending
+// login transactions for userID via PATCH /users/{id} {"revoke_sessions": true}
+// (requires update:users scope).
+func (s UsersService) RevokeSessions(ctx context.Context, userID string) (User, error) {
+	uid, err := requirePathSegment("userID", userID)
+	if err != nil {
+		return User{}, err
+	}
+	revoke := true
+	return s.Update(ctx, uid, UpdateUserInput{RevokeSessions: &revoke})
+}
+
+func requirePathSegment(name, raw string) (string, error) {
+	val := strings.TrimSpace(raw)
+	if val == "" || val == "." || val == ".." || strings.ContainsAny(val, "/\\") {
+		return "", fmt.Errorf("sso: %s 不能为空且不能包含路径分隔符", name)
+	}
+	return val, nil
+}
+
+// UserDevice represents a known sign-in device observed by Forgeplex SSO.
+// Devices are server-observed facts (read & forget only; no client creation).
+type UserDevice struct {
+	ID          string    `json:"id"`
+	Label       string    `json:"label"`
+	OS          string    `json:"os,omitempty"`
+	Browser     string    `json:"browser,omitempty"`
+	FormFactor  string    `json:"form_factor,omitempty"`
+	UserAgent   string    `json:"user_agent,omitempty"`
+	Networks    []string  `json:"networks"`
+	FirstSeenAt time.Time `json:"first_seen_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+	LoginCount  int64     `json:"login_count"`
+}
+
+// DevicesService manages known sign-in devices for SSO users
+// (/api/v2/users/{id}/devices).
+type DevicesService struct{ client *Client }
+
+// List returns the known sign-in devices recorded for userID (requires read:user_devices scope).
+func (s DevicesService) List(ctx context.Context, userID string) ([]UserDevice, error) {
+	uid, err := requirePathSegment("userID", userID)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := s.client.Do(ctx, http.MethodGet, "/users/"+url.PathEscape(uid)+"/devices", nil, &raw); err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	var devices []UserDevice
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &devices); err != nil {
+			return nil, fmt.Errorf("sso: 解码 devices: %w", err)
+		}
+	} else if len(trimmed) > 0 {
+		var envelope struct {
+			Devices []UserDevice `json:"devices"`
+		}
+		if err := json.Unmarshal(trimmed, &envelope); err != nil {
+			return nil, fmt.Errorf("sso: 解码 devices: %w", err)
+		}
+		devices = envelope.Devices
+	}
+	if devices == nil {
+		devices = make([]UserDevice, 0)
+	}
+	for i := range devices {
+		if devices[i].Networks == nil {
+			devices[i].Networks = make([]string, 0)
+		}
+	}
+	return devices, nil
+}
+
+// Delete forgets a single known sign-in device for userID (requires delete:user_devices scope).
+func (s DevicesService) Delete(ctx context.Context, userID, deviceID string) error {
+	uid, err := requirePathSegment("userID", userID)
+	if err != nil {
+		return err
+	}
+	did, err := requirePathSegment("deviceID", deviceID)
+	if err != nil {
+		return err
+	}
+	return s.client.Do(ctx, http.MethodDelete, "/users/"+url.PathEscape(uid)+"/devices/"+url.PathEscape(did), nil, nil)
+}
+
+// DeleteAll forgets all known sign-in devices for userID (requires delete:user_devices scope).
+func (s DevicesService) DeleteAll(ctx context.Context, userID string) error {
+	uid, err := requirePathSegment("userID", userID)
+	if err != nil {
+		return err
+	}
+	return s.client.Do(ctx, http.MethodDelete, "/users/"+url.PathEscape(uid)+"/devices", nil, nil)
+}
+
+// AuthenticationMethod represents one enrolled second factor (TOTP or WebAuthn)
+// returned by Forgeplex SSO. Secret key material is never returned.
+type AuthenticationMethod struct {
+	ID          string     `json:"id"`
+	Type        string     `json:"type"`
+	Name        string     `json:"name"`
+	AAGUID      string     `json:"aaguid,omitempty"`
+	Transports  []string   `json:"transports,omitempty"`
+	BackupState *bool      `json:"backup_state,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+}
+
+// RecoveryCodesSummary summarizes a user's recovery codes without exposing plaintext codes.
+type RecoveryCodesSummary struct {
+	Total       int       `json:"total"`
+	Remaining   int       `json:"remaining"`
+	GeneratedAt time.Time `json:"generated_at"`
+}
+
+// AuthenticationMethodsList bundles a user's enrolled second factors and recovery code counts.
+type AuthenticationMethodsList struct {
+	AuthenticationMethods []AuthenticationMethod `json:"authentication_methods"`
+	RecoveryCodes         *RecoveryCodesSummary  `json:"recovery_codes,omitempty"`
+}
+
+// AuthenticationMethodsService manages enrolled MFA factors for SSO users
+// (/api/v2/users/{id}/authentication-methods).
+type AuthenticationMethodsService struct{ client *Client }
+
+// List returns a user's enrolled authentication methods and recovery code summary
+// (requires read:authentication_methods scope).
+func (s AuthenticationMethodsService) List(ctx context.Context, userID string) (AuthenticationMethodsList, error) {
+	uid, err := requirePathSegment("userID", userID)
+	if err != nil {
+		return AuthenticationMethodsList{}, err
+	}
+	var raw json.RawMessage
+	if err := s.client.Do(ctx, http.MethodGet, "/users/"+url.PathEscape(uid)+"/authentication-methods", nil, &raw); err != nil {
+		return AuthenticationMethodsList{}, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	var out AuthenticationMethodsList
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &out.AuthenticationMethods); err != nil {
+			return AuthenticationMethodsList{}, fmt.Errorf("sso: 解码 authentication_methods: %w", err)
+		}
+	} else if len(trimmed) > 0 {
+		type envelope struct {
+			AuthenticationMethods []AuthenticationMethod `json:"authentication_methods"`
+			RecoveryCodes         *RecoveryCodesSummary  `json:"recovery_codes,omitempty"`
+		}
+		var env envelope
+		if err := json.Unmarshal(trimmed, &env); err != nil {
+			return AuthenticationMethodsList{}, fmt.Errorf("sso: 解码 authentication_methods: %w", err)
+		}
+		if env.AuthenticationMethods == nil {
+			return AuthenticationMethodsList{}, errors.New("sso: 响应缺少 authentication_methods 字段")
+		}
+		out.AuthenticationMethods = env.AuthenticationMethods
+		out.RecoveryCodes = env.RecoveryCodes
+	}
+	if out.AuthenticationMethods == nil {
+		out.AuthenticationMethods = make([]AuthenticationMethod, 0)
+	}
+	return out, nil
+}
+
+// Delete revokes a single enrolled authentication method for userID
+// (requires delete:authentication_methods scope).
+func (s AuthenticationMethodsService) Delete(ctx context.Context, userID, methodID string) error {
+	uid, err := requirePathSegment("userID", userID)
+	if err != nil {
+		return err
+	}
+	mid, err := requirePathSegment("methodID", methodID)
+	if err != nil {
+		return err
+	}
+	return s.client.Do(ctx, http.MethodDelete, "/users/"+url.PathEscape(uid)+"/authentication-methods/"+url.PathEscape(mid), nil, nil)
+}
+
+// DeleteAll revokes all enrolled authentication methods and recovery codes for userID
+// (requires delete:authentication_methods scope).
+func (s AuthenticationMethodsService) DeleteAll(ctx context.Context, userID string) error {
+	uid, err := requirePathSegment("userID", userID)
+	if err != nil {
+		return err
+	}
+	return s.client.Do(ctx, http.MethodDelete, "/users/"+url.PathEscape(uid)+"/authentication-methods", nil, nil)
 }
 
 type Role struct {

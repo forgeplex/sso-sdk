@@ -56,12 +56,14 @@ type Client struct {
 
 	tokens tokenCache
 
-	Applications ApplicationsService
-	APIs         APIsService
-	Connections  ConnectionsService
-	Users        UsersService
-	Roles        RolesService
-	Realms       RealmsService
+	Applications          ApplicationsService
+	APIs                  APIsService
+	Connections           ConnectionsService
+	Users                 UsersService
+	Devices               DevicesService
+	AuthenticationMethods AuthenticationMethodsService
+	Roles                 RolesService
+	Realms                RealmsService
 }
 
 type tokenCache struct {
@@ -120,6 +122,8 @@ func New(cfg Config) (*Client, error) {
 	c.APIs = APIsService{client: c}
 	c.Connections = ConnectionsService{client: c}
 	c.Users = UsersService{client: c}
+	c.Devices = DevicesService{client: c}
+	c.AuthenticationMethods = AuthenticationMethodsService{client: c}
 	c.Roles = RolesService{client: c}
 	c.Realms = RealmsService{client: c}
 	return c, nil
