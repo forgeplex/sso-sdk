@@ -329,7 +329,11 @@ func (s UsersService) RevokeSessions(ctx context.Context, userID string) (User, 
 		return User{}, err
 	}
 	revoke := true
-	return s.Update(ctx, uid, UpdateUserInput{RevokeSessions: &revoke})
+	user, err := s.Update(ctx, uid, UpdateUserInput{RevokeSessions: &revoke})
+	if err == nil && strings.TrimSpace(user.UserID) == "" {
+		return User{}, errors.New("sso: 撤销会话响应缺少有效的 user_id")
+	}
+	return user, err
 }
 
 func requirePathSegment(name, raw string) (string, error) {
@@ -397,6 +401,9 @@ func (s DevicesService) List(ctx context.Context, userID string) ([]UserDevice, 
 		devices = make([]UserDevice, 0)
 	}
 	for i := range devices {
+		if strings.TrimSpace(devices[i].ID) == "" {
+			return nil, fmt.Errorf("sso: devices[%d] 缺少有效的 id", i)
+		}
 		if devices[i].Networks == nil {
 			devices[i].Networks = make([]string, 0)
 		}
@@ -496,6 +503,11 @@ func (s AuthenticationMethodsService) List(ctx context.Context, userID string) (
 	}
 	if out.AuthenticationMethods == nil {
 		out.AuthenticationMethods = make([]AuthenticationMethod, 0)
+	}
+	for i, method := range out.AuthenticationMethods {
+		if strings.TrimSpace(method.ID) == "" || strings.TrimSpace(method.Type) == "" {
+			return AuthenticationMethodsList{}, fmt.Errorf("sso: authentication_methods[%d] 缺少有效的 id 或 type", i)
+		}
 	}
 	return out, nil
 }

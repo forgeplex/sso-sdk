@@ -524,6 +524,34 @@ func TestAuthenticationMethodsServiceAndRevokeSessions(t *testing.T) {
 	}
 }
 
+func TestRevokeSessionsInvalidResponse(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{``, `null`, `{}`, `{"user_id":null}`, `{"user_id":""}`, `{"user_id":" "}`} {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/oauth/token" {
+					writeJSON(t, w, map[string]any{"access_token": "token", "expires_in": 3600})
+					return
+				}
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+
+			client, err := sso.New(sso.Config{
+				IssuerURL: server.URL, ClientID: "id", ClientSecret: "secret",
+				Scopes: []string{"update:users"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Users.RevokeSessions(context.Background(), "user-1"); err == nil {
+				t.Fatalf("body=%q: expected invalid user_id error", body)
+			}
+		})
+	}
+}
+
 func TestDevicesAndAuthenticationMethodsListResponseValidation(t *testing.T) {
 	t.Parallel()
 
@@ -545,6 +573,18 @@ func TestDevicesAndAuthenticationMethodsListResponseValidation(t *testing.T) {
 		{name: "wrong_field_items", body: `{"items":[]}`, wantErr: true},
 		{name: "json_null", body: `null`, wantErr: true},
 		{name: "devices_null", body: `{"devices":null}`, wantErr: true},
+		{name: "string", body: `{"devices":"bad"}`, wantErr: true},
+		{name: "number", body: `{"devices":123}`, wantErr: true},
+		{name: "malformed", body: `[{`, wantErr: true},
+		{name: "trailing_junk", body: `{"devices":[]} trailing`, wantErr: true},
+		{name: "second_value", body: `[] []`, wantErr: true},
+		{name: "bare_null", body: `[null]`, wantErr: true},
+		{name: "wrapped_null", body: `{"devices":[null]}`, wantErr: true},
+		{name: "bare_empty_record", body: `[{}]`, wantErr: true},
+		{name: "wrapped_empty_record", body: `{"devices":[{}]}`, wantErr: true},
+		{name: "null_id", body: `[{"id":null}]`, wantErr: true},
+		{name: "blank_id", body: `{"devices":[{"id":" "}]}`, wantErr: true},
+		{name: "missing_id", body: `[{"id":"ok"},{"label":"test"}]`, wantErr: true},
 		{name: "empty_body", body: ``, wantErr: true},
 	}
 
@@ -601,6 +641,22 @@ func TestDevicesAndAuthenticationMethodsListResponseValidation(t *testing.T) {
 		{name: "wrong_field_items", body: `{"items":[]}`, wantErr: true},
 		{name: "json_null", body: `null`, wantErr: true},
 		{name: "methods_null", body: `{"authentication_methods":null}`, wantErr: true},
+		{name: "string", body: `{"authentication_methods":"bad"}`, wantErr: true},
+		{name: "number", body: `{"authentication_methods":123}`, wantErr: true},
+		{name: "malformed", body: `[{`, wantErr: true},
+		{name: "trailing_junk", body: `{"authentication_methods":[]} trailing`, wantErr: true},
+		{name: "second_value", body: `[] []`, wantErr: true},
+		{name: "bare_null", body: `[null]`, wantErr: true},
+		{name: "wrapped_null", body: `{"authentication_methods":[null]}`, wantErr: true},
+		{name: "bare_empty_record", body: `[{}]`, wantErr: true},
+		{name: "wrapped_empty_record", body: `{"authentication_methods":[{}]}`, wantErr: true},
+		{name: "null_id", body: `[{"id":null}]`, wantErr: true},
+		{name: "missing_id", body: `[{"type":"totp"}]`, wantErr: true},
+		{name: "wrapped_missing_id", body: `{"authentication_methods":[{"type":"totp"}]}`, wantErr: true},
+		{name: "missing_type", body: `[{"id":"a"}]`, wantErr: true},
+		{name: "wrapped_missing_type", body: `{"authentication_methods":[{"id":"a"}]}`, wantErr: true},
+		{name: "blank_id", body: `[{"id":" ","type":"totp"}]`, wantErr: true},
+		{name: "blank_type", body: `{"authentication_methods":[{"id":"a","type":"totp"},{"id":"b","type":" "}]}`, wantErr: true},
 		{name: "empty_body", body: ``, wantErr: true},
 	}
 
